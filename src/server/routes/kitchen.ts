@@ -42,6 +42,8 @@ function formatOrder(row: any, items: any[]): OrderRecord {
     status: row.status as 'PENDING' | 'SETTLED' | 'CANCELLED',
     payment_method: row.payment_method as 'Cash' | 'UPI' | 'Card',
     paymentMethod: row.payment_method as 'Cash' | 'UPI' | 'Card',
+    is_paid: Boolean(row.is_paid),
+    isPaid: Boolean(row.is_paid),
     total_amount: total,
     totalAmount: total,
     notes: row.notes ? String(row.notes) : null,
@@ -68,7 +70,7 @@ router.get('/orders', async (req: Request, res: Response) => {
 
     // Fetch pending orders (all active pending orders, ordered by daily sequence)
     const pendingRes = await db.execute(`
-      SELECT id, date_key, daily_order_number, status, payment_method, total_amount, notes, created_at, settled_at, updated_at
+      SELECT id, date_key, daily_order_number, status, payment_method, is_paid, total_amount, notes, created_at, settled_at, updated_at
       FROM orders
       WHERE status = 'PENDING'
       ORDER BY daily_order_number ASC, created_at ASC;
@@ -76,7 +78,7 @@ router.get('/orders', async (req: Request, res: Response) => {
 
     // Fetch settled orders for today (ordered by settled_at DESC)
     const settledRes = await db.execute({
-      sql: `SELECT id, date_key, daily_order_number, status, payment_method, total_amount, notes, created_at, settled_at, updated_at
+      sql: `SELECT id, date_key, daily_order_number, status, payment_method, is_paid, total_amount, notes, created_at, settled_at, updated_at
             FROM orders
             WHERE status = 'SETTLED' AND date_key = ?
             ORDER BY settled_at DESC, daily_order_number DESC

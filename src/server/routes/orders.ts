@@ -69,6 +69,8 @@ export interface OrderRecord {
   status: 'PENDING' | 'SETTLED' | 'CANCELLED';
   payment_method: 'Cash' | 'UPI' | 'Card';
   paymentMethod?: 'Cash' | 'UPI' | 'Card';
+  is_paid?: boolean;
+  isPaid?: boolean;
   total_amount: number;
   totalAmount?: number;
   notes: string | null;
@@ -123,6 +125,8 @@ function formatOrderResponse(row: any, items: any[]): OrderRecord {
     status: row.status as 'PENDING' | 'SETTLED' | 'CANCELLED',
     payment_method: row.payment_method as 'Cash' | 'UPI' | 'Card',
     paymentMethod: row.payment_method as 'Cash' | 'UPI' | 'Card',
+    is_paid: Boolean(row.is_paid),
+    isPaid: Boolean(row.is_paid),
     total_amount: total,
     totalAmount: total,
     notes: row.notes ? String(row.notes) : null,
@@ -370,6 +374,7 @@ router.post('/', requireReceptionAuth, async (req: AuthenticatedRequest, res: Re
       daily_order_number: orderNumber,
       status: 'PENDING',
       payment_method: paymentMethod,
+      is_paid: 0,
       total_amount: totalAmount,
       notes: body.notes || null,
       created_at: nowIso,
@@ -418,7 +423,7 @@ router.get('/', requireReceptionAuth, async (req: AuthenticatedRequest, res: Res
       : 'ORDER BY date_key DESC, settled_at DESC, daily_order_number DESC, created_at DESC';
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const sql = `SELECT id, date_key, daily_order_number, status, payment_method, total_amount, notes, created_at, settled_at, updated_at
+    const sql = `SELECT id, date_key, daily_order_number, status, payment_method, is_paid, total_amount, notes, created_at, settled_at, updated_at
                  FROM orders
                  ${whereClause}
                  ${sortClause};`;
@@ -644,14 +649,14 @@ async function handleSettleOrder(req: AuthenticatedRequest, res: Response) {
     if (paymentMethod && ['Cash', 'UPI', 'Card'].includes(paymentMethod)) {
       await db.execute({
         sql: `UPDATE orders
-              SET status = 'SETTLED', payment_method = ?, settled_at = ?, updated_at = ?
+              SET status = 'SETTLED', payment_method = ?, is_paid = 1, settled_at = ?, updated_at = ?
               WHERE id = ?;`,
         args: [paymentMethod, nowIso, nowIso, orderId]
       });
     } else {
       await db.execute({
         sql: `UPDATE orders
-              SET status = 'SETTLED', settled_at = ?, updated_at = ?
+              SET status = 'SETTLED', is_paid = 1, settled_at = ?, updated_at = ?
               WHERE id = ?;`,
         args: [nowIso, nowIso, orderId]
       });
@@ -886,6 +891,78 @@ router.patch('/:orderId/parcel-all', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[API /api/orders/:orderId/parcel-all] Error:', err);
     return res.status(500).json({ error: err.message || 'Failed to update parcel status' });
+  }
+});
+
+/**
+ * PATCH /api/orders/:id/early-payment
+ * Protected by requireReceptionAuth.
+ * Marks or clears early payment acceptance (Paid UPI / Paid Cash) on a pending order.
+ * Keeps order in PENDING status so kitchen and delivery tracking continue uninterrupted.
+ */
+router.patch('/:id/early-payment', requireReceptionAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const db = getDbClient();
+    const orderId = req.params.id;
+
+    const findRes = await db.execute({
+      sql: `SELECT * FROM orders WHERE id = ?;`,
+      args: [orderId]
+    });
+
+    if (!findRes.rows || findRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = findRes.rows[0];
+    if (order.status === 'SETTLED') {
+      return res.status(409).json({ error: 'Settled orders cannot modify early payment' });
+    }
+    if (order.status === 'CANCELLED') {
+      return res.status(409).json({ error: 'Cancelled orders cannot modify early payment' });
+    }
+
+    const rawIsPaid = req.body?.isPaid !== undefined ? req.body.isPaid : req.body?.is_paid;
+    const isPaid = Boolean(rawIsPaid);
+    const paymentMethod = req.body?.paymentMethod || req.body?.payment_method;
+
+    const cafeReq = req as CafeRequest;
+    const nowIso = (cafeReq.cafeTime || getCafeNow(req)).toISOString();
+
+    if (isPaid) {
+      if (!paymentMethod || !['Cash', 'UPI', 'Card'].includes(paymentMethod)) {
+        return res.status(400).json({ error: 'Valid paymentMethod (Cash or UPI) is required when marking paid' });
+      }
+      await db.execute({
+        sql: `UPDATE orders
+              SET is_paid = 1, payment_method = ?, updated_at = ?
+              WHERE id = ?;`,
+        args: [paymentMethod, nowIso, orderId]
+      });
+    } else {
+      await db.execute({
+        sql: `UPDATE orders
+              SET is_paid = 0, updated_at = ?
+              WHERE id = ?;`,
+        args: [nowIso, orderId]
+      });
+    }
+
+    const updatedOrder = await fetchFullOrderById(orderId, db);
+    if (updatedOrder) {
+      broadcastOrderEvent({ type: 'order:updated', order: updatedOrder });
+    }
+
+    return res.status(200).json({
+      success: true,
+      isPaid,
+      is_paid: isPaid,
+      paymentMethod: updatedOrder?.payment_method,
+      order: updatedOrder
+    });
+  } catch (err: any) {
+    console.error('[API /api/orders/:id/early-payment] Error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to update early payment status' });
   }
 });
 

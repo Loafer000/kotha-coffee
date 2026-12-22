@@ -35,6 +35,7 @@ import {
   setAllItemsDelivery,
   toggleItemParcel,
   setAllItemsParcel,
+  setOrderEarlyPayment,
   type Order, 
   type MenuItem,
   type UpdateOrderInput 
@@ -307,11 +308,49 @@ export const Reception: React.FC = () => {
     }
   };
 
+  const handleToggleEarlyPayment = async (order: Order, method: 'UPI' | 'Cash') => {
+    if (!token) return;
+    const currentlyPaid = Boolean(order.is_paid || order.isPaid);
+    const currentMethod = order.payment_method || order.paymentMethod;
+    // Toggle off if clicking the already-selected early payment method; otherwise set paid with the chosen method
+    const nextIsPaid = !(currentlyPaid && currentMethod === method);
+    const nextMethod = nextIsPaid ? method : currentMethod;
+
+    // Optimistic local state update
+    setPendingOrders((prev) =>
+      prev.map((o) =>
+        o.id === order.id
+          ? {
+              ...o,
+              is_paid: nextIsPaid,
+              isPaid: nextIsPaid,
+              payment_method: nextMethod,
+              paymentMethod: nextMethod
+            }
+          : o
+      )
+    );
+    setOrderActionError(null);
+
+    try {
+      await setOrderEarlyPayment(order.id, nextIsPaid, nextIsPaid ? method : undefined, token);
+    } catch (err: any) {
+      setOrderActionError(err.message || 'Failed to update early payment status');
+      loadOrders();
+    }
+  };
+
   const handleMarkDone = (order: Order) => {
     const items = order.items || [];
     const allDelivered = items.length > 0 && items.every((it) => it.is_delivered || it.isDelivered);
     if (!allDelivered) {
       setOrderActionError('Please mark all items in this order as delivered before settling.');
+      return;
+    }
+    const isPaid = Boolean(order.is_paid || order.isPaid);
+    if (isPaid) {
+      const paidMethod = order.payment_method || order.paymentMethod || 'Cash';
+      handleCompleteSettle(order.id, paidMethod);
       return;
     }
     // Open payment selection modal at the moment order is marked done
@@ -574,6 +613,9 @@ export const Reception: React.FC = () => {
                 const orderNum = order.daily_order_number || order.dailyOrderNumber || order.order_number || 1;
                 const total = order.total_amount || order.totalAmount || 0;
                 const payment = order.payment_method || order.paymentMethod || 'Cash';
+                const isPaid = Boolean(order.is_paid || order.isPaid);
+                const isPaidUpi = isPaid && payment === 'UPI';
+                const isPaidCash = isPaid && payment === 'Cash';
                 const items = order.items || [];
                 const deliveredCount = items.filter((it) => it.is_delivered || it.isDelivered).length;
                 const allDelivered = items.length > 0 && deliveredCount === items.length;
@@ -623,9 +665,22 @@ export const Reception: React.FC = () => {
                           <span className="text-base font-extrabold text-[#3E2723] block leading-tight">
                             ₹{total}
                           </span>
-                          <span className="text-[10px] text-[#8D6E63]">
-                            via {payment}
-                          </span>
+                          {isPaid ? (
+                            <span
+                              data-testid={`badge-paid-${order.id}`}
+                              className={`inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
+                                isPaidUpi
+                                  ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                                  : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              ✓ Paid {payment}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-[#8D6E63]">
+                              Unpaid
+                            </span>
+                          )}
                         </div>
                         <div className="w-8 h-8 rounded-full bg-[#FAF3E0] border border-[#D7CCC8] flex items-center justify-center text-[#5D4037]">
                           {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -791,49 +846,100 @@ export const Reception: React.FC = () => {
                           </p>
                         )}
 
-                        {/* Action Buttons: Done, Edit, Cancel */}
-                        <div className="flex items-center space-x-2 pt-2 border-t border-[#F5EBE1]">
-                          {allDelivered ? (
+                        {/* Action Buttons: Done + Early Payment (Paid UPI / Paid Cash), then Edit & Cancel */}
+                        <div className="space-y-2 pt-2 border-t border-[#F5EBE1]">
+                          <div className="flex items-center gap-1.5">
+                            {allDelivered ? (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkDone(order)}
+                                disabled={settlingLoading}
+                                data-testid={`btn-done-${order.id}`}
+                                className="flex-1 min-w-0 min-h-[44px] py-2 px-2.5 bg-emerald-700 text-white rounded-xl font-bold text-xs hover:bg-emerald-800 active:scale-95 transition-all shadow-md flex items-center justify-center space-x-1 disabled:opacity-60"
+                              >
+                                <Check className="w-4 h-4 stroke-[2.5] flex-shrink-0" />
+                                <span className="truncate">
+                                  {isPaid ? `Done (${payment})` : 'Done & Settle'}
+                                </span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                data-testid={`btn-done-${order.id}`}
+                                title={`Deliver all items first before settling (${deliveredCount}/${items.length} delivered)`}
+                                className="flex-1 min-w-0 min-h-[44px] py-2 px-2.5 bg-[#EADCC8]/60 text-[#8D6E63] rounded-xl font-bold text-xs cursor-not-allowed flex items-center justify-center space-x-1 border border-[#D7CCC8]"
+                              >
+                                <Lock className="w-3.5 h-3.5 text-[#8D6E63] flex-shrink-0" />
+                                <span className="truncate">Done ({deliveredCount}/{items.length})</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => handleMarkDone(order)}
-                              data-testid={`btn-done-${order.id}`}
-                              className="flex-1 min-h-[44px] py-2 px-3 bg-emerald-700 text-white rounded-xl font-bold text-xs hover:bg-emerald-800 active:scale-95 transition-all shadow-md flex items-center justify-center space-x-1.5"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleEarlyPayment(order, 'UPI');
+                              }}
+                              data-testid={`btn-paid-upi-${order.id}`}
+                              title={isPaidUpi ? 'Marked Paid via UPI (click to undo)' : 'Accept early payment via UPI'}
+                              className={`min-h-[44px] px-2.5 py-1 rounded-xl font-bold text-[10px] leading-tight border transition-all active:scale-95 flex flex-col items-center justify-center flex-shrink-0 ${
+                                isPaidUpi
+                                  ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm ring-1 ring-indigo-500/30'
+                                  : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                              }`}
                             >
-                              <Check className="w-4 h-4 stroke-[2.5]" />
-                              <span>✓ Done & Settle</span>
+                              {isPaidUpi ? (
+                                <Check className="w-3.5 h-3.5 stroke-[3] mb-0.5" />
+                              ) : (
+                                <QrCode className="w-3.5 h-3.5 mb-0.5" />
+                              )}
+                              <span className="whitespace-nowrap">Paid UPI</span>
                             </button>
-                          ) : (
+
                             <button
                               type="button"
-                              disabled
-                              data-testid={`btn-done-${order.id}`}
-                              title={`Deliver all items first before settling (${deliveredCount}/${items.length} delivered)`}
-                              className="flex-1 min-h-[44px] py-2 px-3 bg-[#EADCC8]/60 text-[#8D6E63] rounded-xl font-bold text-xs cursor-not-allowed flex items-center justify-center space-x-1.5 border border-[#D7CCC8]"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleEarlyPayment(order, 'Cash');
+                              }}
+                              data-testid={`btn-paid-cash-${order.id}`}
+                              title={isPaidCash ? 'Marked Paid via Cash (click to undo)' : 'Accept early payment via Cash'}
+                              className={`min-h-[44px] px-2.5 py-1 rounded-xl font-bold text-[10px] leading-tight border transition-all active:scale-95 flex flex-col items-center justify-center flex-shrink-0 ${
+                                isPaidCash
+                                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm ring-1 ring-emerald-500/30'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                              }`}
                             >
-                              <Lock className="w-3.5 h-3.5 text-[#8D6E63]" />
-                              <span>Done ({deliveredCount}/{items.length} Delivered)</span>
+                              {isPaidCash ? (
+                                <Check className="w-3.5 h-3.5 stroke-[3] mb-0.5" />
+                              ) : (
+                                <Banknote className="w-3.5 h-3.5 mb-0.5" />
+                              )}
+                              <span className="whitespace-nowrap">Paid Cash</span>
                             </button>
-                          )}
+                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => startEditOrder(order)}
-                            data-testid={`btn-edit-${order.id}`}
-                            className="min-h-[44px] px-3.5 py-2 bg-[#FAF3E0] text-[#3E2723] rounded-xl font-semibold text-xs border border-[#D7CCC8] hover:bg-[#EADCC8] active:scale-95 transition-all flex items-center justify-center space-x-1"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit</span>
-                          </button>
+                          <div className="flex items-center space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => startEditOrder(order)}
+                              data-testid={`btn-edit-${order.id}`}
+                              className="flex-1 min-h-[44px] px-3.5 py-2 bg-[#FAF3E0] text-[#3E2723] rounded-xl font-semibold text-xs border border-[#D7CCC8] hover:bg-[#EADCC8] active:scale-95 transition-all flex items-center justify-center space-x-1"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit Order</span>
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => setCancellingOrderId(order.id)}
-                            data-testid={`btn-cancel-${order.id}`}
-                            className="min-w-[44px] min-h-[44px] p-2.5 bg-rose-50 text-rose-700 rounded-xl font-semibold text-xs border border-rose-200 hover:bg-rose-100 active:scale-95 transition-all flex items-center justify-center"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => setCancellingOrderId(order.id)}
+                              data-testid={`btn-cancel-${order.id}`}
+                              className="min-w-[44px] min-h-[44px] p-2.5 bg-rose-50 text-rose-700 rounded-xl font-semibold text-xs border border-rose-200 hover:bg-rose-100 active:scale-95 transition-all flex items-center justify-center"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : (

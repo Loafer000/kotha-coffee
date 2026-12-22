@@ -217,6 +217,8 @@ export interface Order {
   status: 'PENDING' | 'SETTLED' | 'CANCELLED';
   payment_method: 'Cash' | 'UPI' | 'Card';
   paymentMethod: 'Cash' | 'UPI' | 'Card';
+  is_paid?: boolean;
+  isPaid?: boolean;
   total_amount: number;
   totalAmount: number;
   notes: string | null;
@@ -353,6 +355,37 @@ export async function settleOrder(
   }
 
   return res.json();
+}
+
+/**
+ * Records or clears early payment acceptance (Paid UPI / Paid Cash) on a pending order.
+ */
+export async function setOrderEarlyPayment(
+  orderId: string,
+  isPaid: boolean,
+  paymentMethod?: 'Cash' | 'UPI',
+  token?: string
+): Promise<Order> {
+  const authToken = token || getStoredToken();
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/early-payment`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+    },
+    body: JSON.stringify({
+      isPaid,
+      ...(paymentMethod ? { paymentMethod } : {})
+    })
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to update early payment status');
+  }
+
+  const data = await res.json();
+  return data.order;
 }
 
 /**

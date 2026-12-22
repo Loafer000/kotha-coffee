@@ -36,6 +36,7 @@ export const SCHEMA_SQL = [
     daily_order_number INTEGER NOT NULL,
     status TEXT NOT NULL,           -- 'PENDING', 'SETTLED', 'CANCELLED'
     payment_method TEXT NOT NULL,   -- 'Cash', 'UPI', 'Card'
+    is_paid INTEGER NOT NULL DEFAULT 0,
     total_amount REAL NOT NULL,
     notes TEXT,
     created_at TEXT NOT NULL,
@@ -89,6 +90,13 @@ export async function initSchema(customClient?: Client): Promise<void> {
   // Auto-migration: ensure is_parcel column exists in order_items for existing databases
   try {
     await db.execute(`ALTER TABLE order_items ADD COLUMN is_parcel INTEGER NOT NULL DEFAULT 0;`);
+  } catch {
+    // Column already exists or table was freshly created
+  }
+
+  // Auto-migration: ensure is_paid column exists in orders for existing databases
+  try {
+    await db.execute(`ALTER TABLE orders ADD COLUMN is_paid INTEGER NOT NULL DEFAULT 0;`);
   } catch {
     // Column already exists or table was freshly created
   }
